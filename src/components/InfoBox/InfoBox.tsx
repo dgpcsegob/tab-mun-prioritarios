@@ -9,6 +9,7 @@ type LegendItem = {
   size?: number;
   switch?: boolean;   // si lleva switch
   checked?: boolean;  // estado desde el padre
+  disabled?: boolean; // si está deshabilitado
 };
 
 export type InfoBoxSection = {
@@ -24,23 +25,25 @@ type InfoBoxProps = {
   initialOpen?: boolean;
 };
 
-/** Toggle “gooey” (Uiverse) convertido a componente controlado */
+/** Toggle "gooey" (Uiverse) convertido a componente controlado */
 const GooToggle: React.FC<{
   checked: boolean;
   onChange: () => void;
   ariaLabel?: string;
-}> = ({ checked, onChange, ariaLabel }) => {
+  disabled?: boolean;
+}> = ({ checked, onChange, ariaLabel, disabled = false }) => {
   const id = useMemo(() => `goo-${Math.random().toString(36).slice(2, 9)}`, []);
   return (
-    <div className="toggle-container" aria-label={ariaLabel}>
+    <div className={`toggle-container ${disabled ? 'disabled' : ''}`} aria-label={ariaLabel}>
       <input
         id={id}
         type="checkbox"
         className="toggle-input"
         checked={checked}
-        onChange={onChange}
+        onChange={disabled ? undefined : onChange}
         aria-checked={checked}
         role="switch"
+        disabled={disabled}
       />
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 292 142" className="toggle" aria-hidden="true">
         <path
@@ -116,7 +119,7 @@ const InfoBox: React.FC<InfoBoxProps> = ({
               <div className="legend-title">{section.title}</div>
 
               {section.items.map((item) => (
-                <div className="legend-row" key={item.id}>
+                <div className={`legend-row ${item.disabled ? 'disabled' : ''}`} key={item.id}>
                   {item.shape && item.color && (
                     <span
                       className={`shape ${item.shape}`}
@@ -131,6 +134,7 @@ const InfoBox: React.FC<InfoBoxProps> = ({
                       checked={!!item.checked}
                       onChange={() => onToggle && onToggle(item.id)}
                       ariaLabel={`Activar/Desactivar ${item.label}`}
+                      disabled={item.disabled}
                     />
                   )}
                 </div>

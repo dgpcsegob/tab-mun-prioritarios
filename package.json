@@ -1,8 +1,8 @@
 {
-  "name": "tab-polos-bienestar",
+  "name": "tab-mun-prioritarios",
   "version": "0.1.0",
   "private": true,
-  "homepage": "https://dgpcsegob.github.io/tab-polos-bienestar",
+  "homepage": "https://dgpcsegob.github.io/tab-mun-prioritarios",
   "dependencies": {
     "@aesqe/mapboxgl-minimap": "^1.0.0",
     "@mapbox-controls/ruler": "^3.0.0",

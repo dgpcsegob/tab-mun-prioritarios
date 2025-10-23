@@ -6,6 +6,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 
 type MapProps = {
   layersVisibility: { [layerId:string]: boolean };
+  onZoomChange?: (zoom: number) => void;
 };
 
 interface RouteData {
@@ -23,17 +24,17 @@ const get3DIcon = (isOn: boolean) => {
   return `data:image/svg+xml;base64,${btoa(svg)}`;
 };
 
-const Map: React.FC<MapProps> = ({ layersVisibility }) => {
+const Map: React.FC<MapProps> = ({ layersVisibility, onZoomChange }) => {
   const mapRef = useRef<MaplibreMap | null>(null);
   const minimapRef = useRef<MaplibreMap | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const minimapContainerRef = useRef<HTMLDivElement | null>(null);
+  const dividerRef = useRef<HTMLDivElement | null>(null);
 
   const animationFrameId = useRef<number | null>(null);
   const blinkAnimationId = useRef<number | null>(null);
   const routeIdCounter = useRef(0);
 
-  // Popup con clase para poder aplicar pointer-events:none desde CSS ('.ml-popup')
   const popupRef = useRef(new maplibregl.Popup({
     closeButton: false,
     closeOnClick: false,
@@ -41,22 +42,11 @@ const Map: React.FC<MapProps> = ({ layersVisibility }) => {
     offset: 8
   }));
 
-  // === Hover “ultra-suave” ===
   const layerHandlersRef = useRef<Record<string, { mouseenter: any; mousemove: any; mouseleave: any } >>({});
-  const rafMoveRef = useRef<number | null>(null);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const lastLngLatRef = useRef<maplibregl.LngLat | null>(null);
   const lastHoverIdRef = useRef<string | number | null>(null);
-  const moveDebounceRef = useRef<number | null>(null);
-  const lastFrameTsRef = useRef<number | null>(null);
-  const slowFrameStreakRef = useRef(0);
 
-  const PIXEL_MOVE_THRESHOLD = 3;
-  const MOVE_DEBOUNCE_MS = 8;
-  const SLOW_FRAME_MS = 80;
-  const SLOW_STREAK_LIMIT = 2;
-
-  // === Brújula ===
   const [displayBearing, setDisplayBearing] = useState(0);
   const displayBearingRef = useRef(0);
   const compassAnimId = useRef<number | null>(null);
@@ -71,6 +61,9 @@ const Map: React.FC<MapProps> = ({ layersVisibility }) => {
   const [isMeasuring, setIsMeasuring] = useState(false);
   const [isMeasuringLine, setIsMeasuringLine] = useState(false);
   const [is3D, setIs3D] = useState(false);
+  const [splitScreen, setSplitScreen] = useState(false);
+  const [splitPosition, setSplitPosition] = useState(50);
+  const [isResizing, setIsResizing] = useState(false);
 
   const [currentPoints, setCurrentPoints] = useState<LngLatLike[]>([]);
   const [currentLinePoints, setCurrentLinePoints] = useState<LngLatLike[]>([]);
@@ -228,171 +221,164 @@ const Map: React.FC<MapProps> = ({ layersVisibility }) => {
     clearCurrentPoints();
   }, [routesData, linesData, clearCurrentPoints]);
 
-const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
-  // Popup persistente (no se cierra en pan/zoom)
-  if (!popupRef.current) {
-    popupRef.current = new maplibregl.Popup({
-      closeButton: false,
-      closeOnClick: false,
-      className: 'ml-popup',
-      offset: 8
+  const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
+    if (!popupRef.current) {
+      popupRef.current = new maplibregl.Popup({
+        closeButton: false,
+        closeOnClick: false,
+        className: 'ml-popup',
+        offset: 8
+      });
+    }
+    const popup = popupRef.current;
+
+    let hoveringFeature = false;
+    let rafId: number | null = null;
+
+    const schedulePopupMove = () => {
+      if (rafId != null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (hoveringFeature && lastLngLatRef.current) {
+          popup.setLngLat(lastLngLatRef.current);
+        }
+      });
+    };
+
+    Object.entries(layerHandlersRef.current).forEach(([layerId, h]) => {
+      map.off('mouseenter', layerId, h.mouseenter);
+      map.off('mousemove',  layerId, h.mousemove);
+      map.off('mouseleave', layerId, h.mouseleave);
     });
-  }
-  const popup = popupRef.current;
+    layerHandlersRef.current = {};
 
-  // Estado de hover real sobre alguna capa con tooltip
-  let hoveringFeature = false;
-  let rafId: number | null = null;
+const ensureLayerHover = (
+  layerId: string,
+  htmlBuilder: (props: any) => string,
+  idGetter?: (f: any) => string | number
+) => {
+  const onEnter = (e: maplibregl.MapMouseEvent & { features?: any[] }) => {
+    if (!e.features?.length) return;
+    map.getCanvas().style.cursor = 'pointer';
 
-  const schedulePopupMove = () => {
-    if (rafId != null) return;
-    rafId = requestAnimationFrame(() => {
-      rafId = null;
-      if (hoveringFeature && lastLngLatRef.current) {
-        popup.setLngLat(lastLngLatRef.current);
-      }
-    });
-  };
+    const feat = e.features[0];
+    const props = feat.properties ?? {};
+    const id = idGetter
+      ? idGetter(feat)
+      : (feat.id ?? props._ID ?? props.id ?? `${props._NOM_REGION ?? ''}-${props.NOMGEO ?? ''}`);
 
-  // Limpia handlers previos si re-adjuntamos
-  Object.entries(layerHandlersRef.current).forEach(([layerId, h]) => {
-    map.off('mouseenter', layerId, h.mouseenter);
-    map.off('mousemove',  layerId, h.mousemove);
-    map.off('mouseleave', layerId, h.mouseleave);
-  });
-  layerHandlersRef.current = {};
+    // Siempre actualizamos el HTML: puede cambiar la selección u otras props
+    popup.setHTML(htmlBuilder(props));
+    lastHoverIdRef.current = id;
 
-  const ensureLayerHover = (
-    layerId: string,
-    htmlBuilder: (props: any) => string,
-    idGetter?: (f: any) => string | number
-  ) => {
-    const onEnter = (e: maplibregl.MapMouseEvent & { features?: any[] }) => {
-      if (!e.features?.length) return;
-      map.getCanvas().style.cursor = 'pointer';
+    lastPointRef.current = { x: e.point.x, y: e.point.y };
+    lastLngLatRef.current = e.lngLat;
 
-      const feat = e.features[0];
-      const props = feat.properties ?? {};
-      const id = idGetter
-        ? idGetter(feat)
-        : (feat.id ?? props._ID ?? props.id ?? `${props._NOM_REGION ?? ''}-${props.NOMGEO ?? ''}`);
+    // Añadir el popup de forma fiable (no depender de _container)
+    try {
+      popup.addTo(map);
+    } catch (err) {
+      console.warn('No se pudo añadir popup con addTo(map):', err);
+    }
+    popup.setLngLat(e.lngLat);
 
-      if (lastHoverIdRef.current !== id) {
-        lastHoverIdRef.current = id;
-        popup.setHTML(htmlBuilder(props));
-      }
-
-      lastPointRef.current = { x: e.point.x, y: e.point.y };
-      lastLngLatRef.current = e.lngLat;
-
-      // Mostrar/asegurar popup
-      if (!(popup as any)._container) popup.addTo(map);
-      popup.setLngLat(e.lngLat);
-
-      hoveringFeature = true;
-      schedulePopupMove();
-    };
-
-    const onMove = (e: maplibregl.MapMouseEvent & { features?: any[] }) => {
-      if (!e.features?.length) return;
-
-      const feat = e.features[0];
-      const props = feat.properties ?? {};
-      const id = idGetter
-        ? idGetter(feat)
-        : (feat.id ?? props._ID ?? props.id ?? `${props._NOM_REGION ?? ''}-${props.NOMGEO ?? ''}`);
-
-      if (lastHoverIdRef.current !== id) {
-        lastHoverIdRef.current = id;
-        popup.setHTML(htmlBuilder(props));
-      }
-
-      lastPointRef.current = { x: e.point.x, y: e.point.y };
-      lastLngLatRef.current = e.lngLat;
-
-      if (!(popup as any)._container) popup.addTo(map);
-      schedulePopupMove();
-    };
-
-    const onLeave = () => {
-      map.getCanvas().style.cursor = '';
-      lastHoverIdRef.current = null;
-      lastPointRef.current = null;
-      lastLngLatRef.current = null;
-      hoveringFeature = false;
-      popup.remove();
-    };
-
-    map.on('mouseenter', layerId, onEnter);
-    map.on('mousemove',  layerId, onMove);
-    map.on('mouseleave', layerId, onLeave);
-
-    layerHandlersRef.current[layerId] = { mouseenter: onEnter, mousemove: onMove, mouseleave: onLeave };
-  };
-
-  // 🔧 IMPORTANTE: ya NO cerramos el popup en movestart/zoomstart
-  // En su lugar, lo reposicionamos suavemente durante los movimientos
-  const onMapMoveZoom = () => {
-    if (!hoveringFeature) return;
+    hoveringFeature = true;
     schedulePopupMove();
   };
-  map.off('move', onMapMoveZoom);
-  map.off('zoom', onMapMoveZoom);
-  map.on('move', onMapMoveZoom);
-  map.on('zoom', onMapMoveZoom);
 
-  // Si el mouse sale del canvas, cerramos el popup
-  const canvasEl = map.getCanvas();
-  const onCanvasLeave = () => {
+  const onMove = (e: maplibregl.MapMouseEvent & { features?: any[] }) => {
+    if (!e.features?.length) return;
+    const feat = e.features[0];
+    const props = feat.properties ?? {};
+    const id = idGetter
+      ? idGetter(feat)
+      : (feat.id ?? props._ID ?? props.id ?? `${props._NOM_REGION ?? ''}-${props.NOMGEO ?? ''}`);
+
+    // Si el id cambia O las props cambian, actualizamos el HTML.
+    // Para simplicidad y seguridad actualizamos siempre: (puedes optimizar comparando props)
+    popup.setHTML(htmlBuilder(props));
+    lastHoverIdRef.current = id;
+
+    lastPointRef.current = { x: e.point.x, y: e.point.y };
+    lastLngLatRef.current = e.lngLat;
+
+    try { popup.addTo(map); } catch (err) {}
+    schedulePopupMove();
+  };
+
+  const onLeave = () => {
+    map.getCanvas().style.cursor = '';
+    lastHoverIdRef.current = null;
+    lastPointRef.current = null;
+    lastLngLatRef.current = null;
     hoveringFeature = false;
     popup.remove();
   };
-  canvasEl.removeEventListener('mouseleave', onCanvasLeave);
-  canvasEl.addEventListener('mouseleave', onCanvasLeave);
 
-  // === Tus capas con tooltip ===
-  ['regiones_zona1', 'regiones_zona2'].forEach(layerId => {
-    ensureLayerHover(layerId, (props) =>
-      `<div style="text-align:left;">
-         <strong>Región de Paz</strong><br/>
-         <strong>Entidad:</strong> ${props._NOM_ENT ?? props.NOM_ENT ?? 'N/A'}<br/>
-         <strong>Municipio:</strong> ${props.NOMGEO ?? props.NOM_MUN ?? 'N/A'}<br/>
-         <strong>Región:</strong> ${props._REGION ?? 'N/A'}<br/>
-         <strong>Nombre:</strong> ${props._NOM_REGION ?? 'N/A'}
-       </div>`
-    );
-  });
+  map.on('mouseenter', layerId, onEnter);
+  map.on('mousemove',  layerId, onMove);
+  map.on('mouseleave', layerId, onLeave);
 
-  ensureLayerHover('PresidenciasMunicipales', (props) =>
-    `<strong>Entidad:</strong> ${props.NOM_ENT ?? props.entidad ?? ''}<br/>
-     <strong>Municipio:</strong> ${props.NOM_MUN ?? props.municipio ?? ''}<br/>
-     <strong>Dirección:</strong> ${props.direccion ?? ''}`
-  );
+  layerHandlersRef.current[layerId] = { mouseenter: onEnter, mousemove: onMove, mouseleave: onLeave };
+};
 
-  ensureLayerHover('LocalidadesSedeINPI', (props) =>
-    `<strong>Entidad:</strong> ${props.NOM_ENT ?? ''}<br/>
-     <strong>Municipio:</strong> ${props.NOM_MUN ?? ''}<br/>
-     <strong>Localidad:</strong> ${props.NOM_LOC ?? ''}<br/>
-     <strong>Pueblo:</strong> ${props.Pueblo ?? ''}`
-  );
+    const onMapMoveZoom = () => {
+      if (!hoveringFeature) return;
+      schedulePopupMove();
+    };
+    map.off('move', onMapMoveZoom);
+    map.off('zoom', onMapMoveZoom);
+    map.on('move', onMapMoveZoom);
+    map.on('zoom', onMapMoveZoom);
 
-  ensureLayerHover('polosBienestar', (props) =>
-    `<strong>PODEBIS:</strong> ${props.layer ?? props.podebis ?? ''}<br/>
-     <strong>Entidad:</strong> ${props.entidad ?? props.NOM_ENT ?? ''}<br/>
-     <strong>Publicación:</strong> ${props.estatus ?? ''}`
-  );
+    const canvasEl = map.getCanvas();
+    const onCanvasLeave = () => {
+      hoveringFeature = false;
+      popup.remove();
+    };
+    canvasEl.removeEventListener('mouseleave', onCanvasLeave);
+    canvasEl.addEventListener('mouseleave', onCanvasLeave);
 
-  // Si usas centroides con tooltip:
-  ['polosCentroides', 'polosCentroides-pulse'].forEach(layerId => {
-    if (map.getLayer(layerId)) {
+    ['munspriori'].forEach(layerId => {
       ensureLayerHover(layerId, (props) =>
-        `<strong>PODEBIS:</strong> ${props.layer ?? props.podebis ?? ''}<br/>
-         <strong>Entidad:</strong> ${props.entidad ?? props.NOM_ENT ?? ''}<br/>
-         <strong>Publicación:</strong> ${props.estatus ?? ''}`
+        `<div style="text-align:left;">
+           <strong>MUNICIPIO:</strong> ${props.NOMGEO ?? 'N/A'}
+         </div>`
       );
-    }
-  });
-}, []);
+    });
+
+    ensureLayerHover('PresidenciasMunicipales', (props) =>
+      `<strong>Entidad:</strong> ${props.NOM_ENT ?? props.entidad ?? ''}<br/>
+       <strong>Municipio:</strong> ${props.NOM_MUN ?? props.municipio ?? ''}<br/>
+       <strong>Dirección:</strong> ${props.direccion ?? ''}`
+    );
+
+    ensureLayerHover('colspriori', (props) =>
+      `<strong>Entidad:</strong> ${props.NOM_ENT ?? ''}<br/>
+       <strong>Municipio:</strong> ${props.NOM_MUN ?? ''}<br/>
+       <strong>Localidad:</strong> ${props.NOM_LOC ?? ''}<br/>
+       <strong>Colonia:</strong> ${props.Nombre_col ?? ''}</br>
+       <strong>Tipo:</strong> ${props.CLASIF ?? ''}<br/>
+       <strong>Marginación:</strong> ${props.GM_2020 ?? ''}`
+    );
+
+    ensureLayerHover('agebspriori', (props) =>
+      `<strong>AGEB:</strong> ${props.CVEGEO ?? ''}<br/>
+       <strong>Entidad:</strong> ${props.ENT_NOMGEO ?? ''}<br/>
+       <strong>Municipio:</strong> ${props.MUN_NOMGEO ?? ''}<br/>
+       <strong>Ámbito:</strong> ${props.AMBITO ?? ''}<br/>
+       <strong>Colonias:</strong> ${props.colonias_referencia ?? ''}<br/>
+       <strong>Homicidios:</strong> ${props.Homicidios ?? ''}<br/>`
+    );
+
+    ['centroidesMun', 'centroidesMun-pulse'].forEach(layerId => {
+      if (map.getLayer(layerId)) {
+        ensureLayerHover(layerId, (props) =>
+          `<strong>MUNICIPIO:</strong> ${props.NOMGEO ?? ''}`
+        );
+      }
+    });
+  }, []);
 
   const addRouteToMap = useCallback(async (points: LngLatLike[]) => {
     const map = mapRef.current;
@@ -439,7 +425,7 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
     const calculateDistance = (lat1: number, lon1: number, lat2: number, lon2: number) => {
       const R = 6371;
       const dLat = (lat2 - lat1) * Math.PI / 180;
-      const dLon = (lat2 - lon1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
       const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
                 Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
                 Math.sin(dLon/2) * Math.sin(dLon/2);
@@ -468,156 +454,208 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
     setCurrentLinePoints([]);
   }, [clearCurrentPoints, drawSingleLineOnMap]);
 
-  const addVectorLayers = (map: maplibregl.Map) => {
-    const zonas = ['zona1', 'zona2'];
+const addVectorLayers = (map: maplibregl.Map) => {
 
-    zonas.forEach(zona => {
-      if (!map.getSource(`ofrep_${zona}`)) {
-        map.addSource(`ofrep_${zona}`, { type: 'vector', url: `pmtiles://data/or_${zona}.pmtiles` });
-      }
-      if (!map.getLayer(`ofrep_${zona}`)) {
-        map.addLayer({
-          id: `ofrep_${zona}`,
-        type: 'circle',
-        source: `ofrep_${zona}`,
-        'source-layer': `or_${zona}_tile`,
-        paint: { 'circle-radius': 4.5, 'circle-color': '#a57f2c',
-          'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.5
-          }
-        });
-      }
-      });
-
-    zonas.forEach(zona => {
-
-      if (!map.getSource(`regiones_${zona}`)) {
-        map.addSource(`regiones_${zona}`, { type: 'vector', url: `pmtiles://data/regiones_${zona}.pmtiles` });
-      }
-      const colorSet = ['#66c2a5', '#fc8d62', '#8da0cb', '#e78ac3', '#a6d854', '#ffd92f', '#e5c494', '#b3b3b3'];
-      const matchValues: (string | number)[] = [];
-      for (let i = 1; i <= 266; i++) {
-        matchValues.push(i, colorSet[i % colorSet.length]);
-      }
-      const matchExpression = ['match', ['get', '_REGION'], ...matchValues, '#cccccc'] as any;
-      if (!map.getLayer(`regiones_${zona}`)) {
-        map.addLayer({
-          id: `regiones_${zona}`,
-          type: 'fill',
-          source: `regiones_${zona}`,
-          'source-layer': `regiones_${zona}_tile`,
-          paint: {
-            'fill-color': matchExpression,
-            'fill-opacity': 0.5,
-            'fill-outline-color': '#333333'
-          }
-        });
+    if (!map.getSource('centroidesMun')) {
+    map.addSource('centroidesMun', {
+      type: 'vector',
+      url: 'pmtiles://data/centroides_mun.pmtiles'
+    });
+  }
+  if (!map.getLayer('centroidesMun-pulse')) {
+    map.addLayer({
+      id: 'centroidesMun-pulse',
+      type: 'circle',
+      source: 'centroidesMun',
+      'source-layer': 'centroides_mun_tile',
+      maxzoom: 8,
+      paint: {
+        'circle-radius': 15,
+        'circle-color': '#9b2247',
+        'circle-opacity': 0.0
       }
     });
+  }
 
-    if (!map.getSource('LocalidadesSedeINPI')) {
-      map.addSource('LocalidadesSedeINPI', { type: 'vector', url: 'pmtiles://data/inpi.pmtiles' });
-    }
-    const dark2 = ['#1b9e77', '#d95f02', '#7570b3', '#e7298a', '#66a61e', '#e6ab02', '#a6761d', '#666666'];
-    const pueblosMatch: (string | number)[] = [];
-    for (let i = 1; i <= 72; i++) { pueblosMatch.push(i.toString(), dark2[i % dark2.length]); }
-    const puebloExpression = ['match', ['get', 'ID_Pueblo'], ...pueblosMatch, '#666666'] as any;
-    if (!map.getLayer('LocalidadesSedeINPI')) {
-      map.addLayer({
-        id: 'LocalidadesSedeINPI',
-        type: 'circle',
-        source: 'LocalidadesSedeINPI',
-        'source-layer': 'inpi_tile',
-        paint: {
-          'circle-radius': 3, 'circle-color': puebloExpression,
-          'circle-stroke-color': '#ffffff', 'circle-stroke-width': .5
-        }
-      });
-    }
-
-    if (!map.getSource('PresidenciasMunicipales')) {
-      map.addSource('PresidenciasMunicipales', { type: 'vector', url: 'pmtiles://data/PresidenciasMunicipales.pmtiles' });
-    }
-    if (!map.getLayer('PresidenciasMunicipales')) {
-      map.addLayer({
-        id: 'PresidenciasMunicipales',
-        type: 'circle',
-        source: 'PresidenciasMunicipales',
-        'source-layer': 'PresidenciasMunicipales_tile',
-        paint: { 'circle-radius': 2.5, 'circle-color': '#000000',
-          'circle-stroke-color': '#ffffff', 'circle-stroke-width': 0.7
-         }
-      });
-    }
-
-    // === Polígono de polos (≥ 11) ===
-    if (!map.getSource('polosBienestar')) {
-      map.addSource('polosBienestar', { type: 'vector', url: 'pmtiles://data/polos7.pmtiles' });
-    }
-    if (!map.getLayer('polosBienestar')) {
-      map.addLayer({
-        id: 'polosBienestar',
-        type: 'fill',
-        source: 'polosBienestar',
-        'source-layer': 'polos7_tile',
-        minzoom: 11,
-        paint: { 'fill-color': 'rgba(155, 34, 71, 0.7)',
-          'fill-outline-color': '#ffffff' }
-      });
-    }
-
-    // === CENTROIDES DE POLOS (< 11) — ¡fuera del if de polos! ===
-    if (!map.getSource('polosBienestar_centroides')) {
-      map.addSource('polosBienestar_centroides', {
-        type: 'vector',
-        url: 'pmtiles://data/centroides_polos7.pmtiles'
-      });
-    }
-    // Pulso
-    if (!map.getLayer('polosCentroides-pulse')) {
-      map.addLayer({
-        id: 'polosCentroides-pulse',
-        type: 'circle',
-        source: 'polosBienestar_centroides',
-        'source-layer': 'centroides_polos7_tile', // cambia si tu layer interno difiere
-        maxzoom: 11, // oculto desde 11
-        paint: {
-          'circle-radius': 10,
-          'circle-color': '#9b2247',
-          'circle-opacity': 0.0
-        }
-      });
-    }
-    // Punto base
-    if (!map.getLayer('polosCentroides')) {
-      map.addLayer({
-        id: 'polosCentroides',
-        type: 'circle',
-        source: 'polosBienestar_centroides',
-        'source-layer': 'centroides_polos7_tile', // cambia si tu layer interno difiere
-        maxzoom: 11, // oculto desde 11
-        paint: {
-          'circle-radius': 4,
-          'circle-color': '#9b2247',
-          'circle-stroke-color': '#ffffff',
-          'circle-stroke-width': 1
-        }
-      });
-    }
-  };
-
-  const updateLayerVisibility = useCallback((map: maplibregl.Map) => {
-    Object.entries(layersVisibility).forEach(([id, visible]) => {
-      const vis = visible ? 'visible' : 'none';
-      try {
-        if (map.getLayer(id)) { map.setLayoutProperty(id, 'visibility', vis); }
-      } catch {}
-      if (id === 'polosBienestar') {
-        ['polosCentroides', 'polosCentroides-pulse'].forEach(cid => {
-          if (map.getLayer(cid)) { map.setLayoutProperty(cid, 'visibility', vis); }
-        });
+   if (!map.getSource('munspriori')) {
+    map.addSource('munspriori', { 
+      type: 'vector', 
+      url: 'pmtiles://data/municipios_prioritarios.pmtiles' 
+    });
+  }
+  if (!map.getLayer('munspriori')) {
+    map.addLayer({
+      id: 'munspriori',
+      type: 'fill',
+      source: 'munspriori',
+      'source-layer': 'municipios_prioritarios_tile',
+      paint: { 
+        'fill-color': 'rgba(155, 34, 71, 0.5)',
+        'fill-outline-color': '#ffffff' 
       }
     });
-  }, [layersVisibility]);
+  }
+
+  if (!map.getSource('colspriori')) {
+    map.addSource('colspriori', { 
+      type: 'vector', 
+      url: 'pmtiles://data/colonias_prioritarias.pmtiles' 
+    });
+  }
+  if (!map.getLayer('colspriori')) {
+    map.addLayer({
+      id: 'colspriori',
+      type: 'fill',
+      source: 'colspriori',
+      'source-layer': 'colonias_prioritarias_tile',
+      paint: { 
+        'fill-color': 'rgba(231, 210, 149, 0.4)',
+        'fill-outline-color': '#611232', 'fill-opacity': 0.9,
+      }
+    });
+  }
+
+  if (!map.getLayer('colspriori-border')) {
+  map.addLayer({
+    id: 'colspriori-border',
+    type: 'line',
+    source: 'colspriori',
+    'source-layer': 'colonias_prioritarias_tile',
+    paint: {
+      'line-color': '#611232',
+      'line-width': 2.6,
+      'line-opacity': 0.9
+    }
+  });
+}
+
+   if (!map.getSource('agebspriori')) {
+    map.addSource('agebspriori', { 
+      type: 'vector', 
+      url: 'pmtiles://data/agebs_prioritarios.pmtiles' 
+    });
+  }
+  if (!map.getLayer('agebspriori')) {
+    map.addLayer({
+      id: 'agebspriori',
+      type: 'fill',
+      source: 'agebspriori',
+      'source-layer': 'agebs_prioritarios_tile',
+      paint: { 
+        'fill-color': 'rgba(30, 91, 79, 0.9)',
+        'fill-outline-color': '#ffffff' 
+      }
+    });
+  }
+
+ if (!map.getSource('PresidenciasMunicipales')) {
+    map.addSource('PresidenciasMunicipales', { 
+      type: 'vector', 
+      url: 'pmtiles://data/PresidenciasMunicipales.pmtiles' 
+    });
+  }
+  if (!map.getLayer('PresidenciasMunicipales')) {
+    map.addLayer({
+      id: 'PresidenciasMunicipales',
+      type: 'circle',
+      source: 'PresidenciasMunicipales',
+      'source-layer': 'PresidenciasMunicipales_tile',
+      paint: { 
+        'circle-radius': 3.5, 
+        'circle-color': '#f16514ff',
+        'circle-stroke-color': '#ffffff', 
+        'circle-stroke-width': 0.7
+      }
+    });
+  }
+
+
+};
+
+
+
+const setupColoniasClickZoom = useCallback((map: maplibregl.Map) => {
+  // Agregar cursor pointer al pasar sobre colonias
+  map.on('mouseenter', 'colspriori', () => {
+    map.getCanvas().style.cursor = 'pointer';
+  });
+
+  map.on('mouseleave', 'colspriori', () => {
+    map.getCanvas().style.cursor = '';
+  });
+
+  // Click en colonia para hacer zoom
+  map.on('click', 'colspriori', (e) => {
+    if (!e.features || e.features.length === 0) return;
+
+    // Obtener el centro del click
+    const coordinates = e.lngLat;
+
+    // Hacer zoom hacia el nivel de AGEBs (zoom 12)
+    map.flyTo({
+      center: coordinates,
+      zoom: 12,
+      duration: 1500,
+      essential: true,
+      easing: (t) => t * (2 - t) // ease out
+    });
+  });
+}, []);
+
+
+const setupMunicipalityClickZoom = useCallback((map: maplibregl.Map) => {
+  // Agregar cursor pointer al pasar sobre municipios
+  map.on('mouseenter', 'munspriori', () => {
+    map.getCanvas().style.cursor = 'pointer';
+  });
+
+  map.on('mouseleave', 'munspriori', () => {
+    map.getCanvas().style.cursor = '';
+  });
+
+  // Click en municipio para hacer zoom
+  map.on('click', 'munspriori', (e) => {
+    if (!e.features || e.features.length === 0) return;
+
+    // Obtener el centro del click
+    const coordinates = e.lngLat;
+
+    // Hacer zoom hacia el nivel de colonias (zoom 10)
+    map.flyTo({
+      center: coordinates,
+      zoom: 10,
+      duration: 1500,
+      essential: true,
+      easing: (t) => t * (2 - t) // ease out
+    });
+  });
+}, []);
+
+const updateLayerVisibility = useCallback((map: maplibregl.Map) => {
+  Object.entries(layersVisibility).forEach(([id, visible]) => {
+    const vis = visible ? 'visible' : 'none';
+    try {
+      if (map.getLayer(id)) { 
+        map.setLayoutProperty(id, 'visibility', vis); 
+      }
+    } catch {}
+
+    // 🔗 Sincronizar borde con colspriori
+    if (id === 'colspriori') {
+      if (map.getLayer('colspriori-border')) {
+        map.setLayoutProperty('colspriori-border', 'visibility', vis);
+      }
+    }
+
+    if (id === 'munspriori') {
+      ['centroidesMun', 'centroidesMun-pulse', 'colspriori', 'agebspriori'].forEach(cid => {
+        if (map.getLayer(cid)) { 
+          map.setLayoutProperty(cid, 'visibility', vis); 
+        }
+      });
+    }
+  });
+}, [layersVisibility]);
 
   const applyOrRemove3DEffects = (map: any, is3DActive: boolean, isSatelliteActive: boolean) => {
     if (is3DActive) {
@@ -703,7 +741,7 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
       newStyleUrl = newIs3D ? base3DStyleUrl : baseStyleUrl;
     }
 
-    const needsStyleChange = !currentIsSatellite; // si no es satelital, cambiamos entre 2D/3D
+    const needsStyleChange = !currentIsSatellite;
 
     if (needsStyleChange) {
       map.setStyle(newStyleUrl, { diff: false });
@@ -723,6 +761,9 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
         routesData.forEach(route => drawSingleRouteOnMap(map, route));
         linesData.forEach(line => drawSingleLineOnMap(map, line));
         attachAllTooltipEvents(map);
+        setupColoniasClickZoom(map);
+
+        setupMunicipalityClickZoom(map);
 
         if (blinkAnimationId.current) cancelAnimationFrame(blinkAnimationId.current);
         const animateComindPulse = (timestamp: number) => {
@@ -735,19 +776,9 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
           const pulseRadius = 15 * (Math.abs(Math.sin(timestamp / 500)) + 0.5);
           const pulseOpacity = 1 - (pulseRadius / 25);
 
-          if (map.getLayer('comind')) map.setPaintProperty('comind', 'circle-radius', currentRadius);
-          if (map.getLayer('comind-halo')) {
-            map.setPaintProperty('comind-halo', 'circle-radius', currentHaloRadius);
-            map.setPaintProperty('comind-halo', 'circle-opacity', haloOpacity);
-          }
-          if (map.getLayer('comind-pulse')) {
-            map.setPaintProperty('comind-pulse', 'circle-radius', pulseRadius);
-            map.setPaintProperty('comind-pulse', 'circle-opacity', pulseOpacity * 0.4);
-          }
-          // 👉 Añadido: animar también el pulso de centroides
-          if (map.getLayer('polosCentroides-pulse')) {
-            map.setPaintProperty('polosCentroides-pulse', 'circle-radius', pulseRadius);
-            map.setPaintProperty('polosCentroides-pulse', 'circle-opacity', pulseOpacity * 0.5);
+          if (map.getLayer('centroidesMun-pulse')) {
+            map.setPaintProperty('centroidesMun-pulse', 'circle-radius', pulseRadius);
+            map.setPaintProperty('centroidesMun-pulse', 'circle-opacity', pulseOpacity * 0.5);
           }
           blinkAnimationId.current = requestAnimationFrame(animateComindPulse);
         };
@@ -787,6 +818,19 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
     if (wasMeasuringLine) clearAllRoutes();
     setCurrentPoints([]);
     setCurrentLinePoints([]);
+  };
+
+  const toggleSplitScreen = () => {
+    // Si estamos en un iframe, enviar mensaje a la ventana padre para desactivar
+    if (window.self !== window.top) {
+      window.parent.postMessage({ type: 'TOGGLE_SPLIT_SCREEN' }, '*');
+      return;
+    }
+    
+    setSplitScreen(prev => !prev);
+    if (!splitScreen) {
+      setSplitPosition(50);
+    }
   };
 
   const resetNorth = () => {
@@ -830,6 +874,8 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
       routesData.forEach(route => drawSingleRouteOnMap(map, route));
       linesData.forEach(line => drawSingleLineOnMap(map, line));
       attachAllTooltipEvents(map);
+      setupColoniasClickZoom(map);
+      setupMunicipalityClickZoom(map);
 
       if (blinkAnimationId.current) cancelAnimationFrame(blinkAnimationId.current);
       const animateComindPulse = (timestamp: number) => {
@@ -842,19 +888,9 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
         const pulseRadius = 15 * (Math.abs(Math.sin(timestamp / 500)) + 0.5);
         const pulseOpacity = 1 - (pulseRadius / 25);
 
-        if (map.getLayer('comind')) map.setPaintProperty('comind', 'circle-radius', currentRadius);
-        if (map.getLayer('comind-halo')) {
-          map.setPaintProperty('comind-halo', 'circle-radius', currentHaloRadius);
-          map.setPaintProperty('comind-halo', 'circle-opacity', haloOpacity);
-        }
-        if (map.getLayer('comind-pulse')) {
-          map.setPaintProperty('comind-pulse', 'circle-radius', pulseRadius);
-          map.setPaintProperty('comind-pulse', 'circle-opacity', pulseOpacity * 0.4);
-        }
-        // 👉 Añadido también aquí para estilos satelitales:
-        if (map.getLayer('polosCentroides-pulse')) {
-          map.setPaintProperty('polosCentroides-pulse', 'circle-radius', pulseRadius);
-          map.setPaintProperty('polosCentroides-pulse', 'circle-opacity', pulseOpacity * 0.5);
+        if (map.getLayer('centroidesMun-pulse')) {
+          map.setPaintProperty('centroidesMun-pulse', 'circle-radius', pulseRadius);
+          map.setPaintProperty('centroidesMun-pulse', 'circle-opacity', pulseOpacity * 0.5);
         }
 
         blinkAnimationId.current = requestAnimationFrame(animateComindPulse);
@@ -923,6 +959,52 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
     compassAnimId.current = requestAnimationFrame(animateCompass);
   }, []);
 
+  const handleMouseDownResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsResizing(true);
+  }, []);
+
+  useEffect(() => {
+    if (!isResizing) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      e.preventDefault();
+      const newPosition = (e.clientX / window.innerWidth) * 100;
+      if (newPosition >= 20 && newPosition <= 80) {
+        setSplitPosition(newPosition);
+      }
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizing]);
+
+  // Escuchar mensajes del iframe para desactivar split screen
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data.type === 'TOGGLE_SPLIT_SCREEN') {
+        setSplitScreen(false);
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
+
   useEffect(() => {
     if (mapRef.current) return;
     const container = containerRef.current;
@@ -959,20 +1041,16 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
       addVectorLayers(map);
 
       const allToggleableLayers = [
-        'polosBienestar', 'ofrep_zona1', 'ofrep_zona2',
-        'regiones_zona1', 'regiones_zona2',
-        'LocalidadesSedeINPI', 'PresidenciasMunicipales',
+        'munspriori', 'agebspriori','colspriori', 'PresidenciasMunicipales'
       ];
       allToggleableLayers.forEach(layerId => {
-        if (map.getLayer(layerId)) {
-          map.setLayoutProperty(layerId, 'visibility', 'none');
+        if (map.getLayer(layerId)) { map.setLayoutProperty(layerId, 'visibility', 'none');
         }
       });
 
-      const asambleasRegionalesLayers = ['polosBienestar'];
+      const asambleasRegionalesLayers = ['munspriori', 'agebspriori','colspriori'];
       asambleasRegionalesLayers.forEach(layerId => {
-        if (map.getLayer(layerId)) {
-          map.setLayoutProperty(layerId, 'visibility', 'visible');
+        if (map.getLayer(layerId)) { map.setLayoutProperty(layerId, 'visibility', 'visible');
         }
       });
 
@@ -1002,7 +1080,6 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
       };
       animatePulse(0);
 
-      // 👇 AÑADIDO: animación incluye también polosCentroides-pulse desde el load
       const animateComindPulse = (timestamp: number) => {
         const pulseProgress = (Math.sin(timestamp / 1200) + 1) / 2;
         const baseRadius = 8;
@@ -1018,25 +1095,25 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
         const pulseRadius = 15 * (Math.abs(Math.sin(timestamp / 500)) + 0.5);
         const pulseOpacity = 1 - (pulseRadius / 25);
 
-        if (map.getLayer('comind')) {
-          map.setPaintProperty('comind', 'circle-radius', currentRadius);
-        }
-        if (map.getLayer('comind-halo')) {
-          map.setPaintProperty('comind-halo', 'circle-radius', currentHaloRadius);
-          map.setPaintProperty('comind-halo', 'circle-opacity', haloOpacity);
-        }
-        if (map.getLayer('comind-pulse')) {
-          map.setPaintProperty('comind-pulse', 'circle-radius', pulseRadius);
-          map.setPaintProperty('comind-pulse', 'circle-opacity', pulseOpacity * 0.4);
-        }
-        if (map.getLayer('polosCentroides-pulse')) {
-          map.setPaintProperty('polosCentroides-pulse', 'circle-radius', pulseRadius);
-          map.setPaintProperty('polosCentroides-pulse', 'circle-opacity', pulseOpacity * 0.5);
+        if (map.getLayer('centroidesMun-pulse')) {
+          map.setPaintProperty('centroidesMun-pulse', 'circle-radius', pulseRadius);
+          map.setPaintProperty('centroidesMun-pulse', 'circle-opacity', pulseOpacity * 0.5);
         }
 
         blinkAnimationId.current = requestAnimationFrame(animateComindPulse);
       };
       animateComindPulse(0);
+
+      const handleZoom = () => {
+  if (onZoomChange) {
+    onZoomChange(map.getZoom());
+  }
+};
+map.on('zoom', handleZoom);
+// Emitir zoom inicial
+if (onZoomChange) {
+  onZoomChange(map.getZoom());
+}
 
       const minimap = new maplibregl.Map({
         container: minimapContainerRef.current as HTMLDivElement,
@@ -1057,13 +1134,13 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
           id: 'viewport-bounds-fill',
           type: 'fill',
           source: 'viewport-bounds',
-          paint: { 'fill-color': '#007cbf', 'fill-opacity': 0.2 }
+          paint: { 'fill-color': '#9b2247', 'fill-opacity': 0.2 }
         });
         minimap.addLayer({
           id: 'viewport-bounds-outline',
           type: 'line',
           source: 'viewport-bounds',
-          paint: { 'line-color': '#007cbf', 'line-width': 2 }
+          paint: { 'line-color': '#9b2247', 'line-width': 2 }
         });
       });
 
@@ -1098,6 +1175,8 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
       syncMaps();
 
       attachAllTooltipEvents(map);
+      setupColoniasClickZoom(map);
+      setupMunicipalityClickZoom(map);
 
       if (!compassAnimId.current) {
         compassAnimId.current = requestAnimationFrame(animateCompass);
@@ -1113,7 +1192,7 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
       if (minimapRef.current) { minimapRef.current.remove(); minimapRef.current = null; }
       maplibregl.removeProtocol('pmtiles');
     };
-  }, [apiKey, attachAllTooltipEvents, drawSingleRouteOnMap, animateCompass]);
+  }, [apiKey, attachAllTooltipEvents, animateCompass, onZoomChange, setupColoniasClickZoom]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1196,9 +1275,8 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
       }
       map.off('click', handleMapClick);
     };
-  }, [isMeasuring, isMeasuringLine, currentPoints, currentLinePoints, addRouteToMap, addLineToMap]);
+  }, [isMeasuring, isMeasuringLine, currentPoints, currentLinePoints]);
 
-  // === Estilos inline mínimos para asegurar botones visibles ===
   const controlStackStyle: React.CSSProperties = {
     position: 'absolute', top: '20px', right: '20px', zIndex: 20,
     display: 'flex', flexDirection: 'column', gap: '10px'
@@ -1210,153 +1288,240 @@ const attachAllTooltipEvents = useCallback((map: MaplibreMap) => {
   const buttonIconStyle: React.CSSProperties = { width: 24, height: 24, display: 'block' };
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100vh' }}>
-      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
-
-      {/* Logo institucional */}
-      <div style={{
-        position: 'absolute',
-        top: 0,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        zIndex: 25,
-        background: 'rgba(255, 255, 255, 0.3)',
-        backdropFilter: 'blur(8px)',
-        borderRadius: 12,
-        padding: '2px 2px',
-        boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-        width: 200,
-        height: 60,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center'
+    <div style={{ position: 'relative', width: '100%', height: '100vh', display: 'flex', flexDirection: 'row', overflow: 'hidden' }}>
+      <div style={{ 
+        width: splitScreen ? `${splitPosition}%` : '100%', 
+        height: '100%', 
+        position: 'relative',
+        transition: splitScreen ? 'none' : 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)',
+        opacity: splitScreen ? 1 : 1,
+        transform: splitScreen ? 'scale(1)' : 'scale(1)'
       }}>
-        <img
-          src={`${process.env.PUBLIC_URL}/logo_SEGOB.png`}
-          alt="SEGOB"
-          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-        />
-      </div>
+        <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+        
+        <div style={{
+          position: 'absolute',
+          top: 0,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 25,
+          background: 'rgba(255, 255, 255, 0.3)',
+          backdropFilter: 'blur(8px)',
+          borderRadius: 12,
+          padding: '2px 2px',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+          width: 200,
+          height: 60,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center'
+        }}>
+          <img
+            src={`${process.env.PUBLIC_URL}/logo_SEGOB.png`}
+            alt="SEGOB"
+            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+          />
+        </div>
 
-      <div className="custom-popup-container">
-        {routesData.map(route => {
-          if (!mapRef.current) return null;
-          const screenPoint = mapRef.current.project(route.endPoint);
-          return (
+        <div className="custom-popup-container">
+          {routesData.map(route => {
+            if (!mapRef.current) return null;
+            const screenPoint = mapRef.current.project(route.endPoint);
+            return (
+              <div
+                key={route.id}
+                className="custom-route-popup"
+                style={{ left: `${screenPoint.x}px`, top: `${screenPoint.y}px` }}
+              >
+                <strong>Distancia:</strong> {route.distance} km<br/>
+                <strong>Tiempo:</strong> {route.duration}
+              </div>
+            );
+          })}
+          {linesData.map(line => {
+            if (!mapRef.current) return null;
+            const screenPoint = mapRef.current.project(line.endPoint);
+            return (
+              <div
+                key={`line-${line.id}`}
+                className="custom-route-popup"
+                style={{
+                  left: `${screenPoint.x}px`,
+                  top: `${screenPoint.y}px`,
+                  backgroundColor: '#ff6b35',
+                  color: '#ffffff'
+                }}
+              >
+                <strong>Distancia:</strong> {line.distance} km<br/>
+                <strong>Tipo:</strong> {line.duration}
+              </div>
+            );
+          })}
+        </div>
+
+        <div style={controlStackStyle}>
+          <button
+            className={`map-control-button ${isSatellite ? 'active' : ''}`}
+            onClick={toggleSatellite}
+            title={isSatellite ? 'Volver a mapa normal' : 'Ver mapa satelital'}
+            aria-label="Cambiar vista"
+            style={controlButtonStyle}
+          >
+            <img
+              src={isSatellite ? `${process.env.PUBLIC_URL}/satelitec.png` : `${process.env.PUBLIC_URL}/satelitebw.png`}
+              alt="Cambiar vista"
+              className="button-icon"
+              style={buttonIconStyle}
+            />
+          </button>
+
+          <button
+            className={`map-control-button ${isMeasuring ? 'active' : ''}`}
+            onClick={toggleMeasurement}
+            title={isMeasuring ? 'Terminar medición de ruta' : 'Medir ruta'}
+            aria-label="Medir ruta"
+            style={controlButtonStyle}
+          >
+            <img
+              src={isMeasuring ? `${process.env.PUBLIC_URL}/rutac.png` : `${process.env.PUBLIC_URL}/rutabw.png`}
+              alt="Medir ruta"
+              className="button-icon"
+              style={buttonIconStyle}
+            />
+          </button>
+
+          <button
+            className={`map-control-button ${isMeasuringLine ? 'active' : ''}`}
+            onClick={toggleLineMeasurement}
+            title={isMeasuringLine ? 'Terminar medición línea recta' : 'Medir línea recta'}
+            aria-label="Medir línea recta"
+            style={controlButtonStyle}
+          >
             <div
-              key={route.id}
-              className="custom-route-popup"
-              style={{ left: `${screenPoint.x}px`, top: `${screenPoint.y}px` }}
-            >
-              <strong>Distancia:</strong> {route.distance} km<br/>
-              <strong>Tiempo:</strong> {route.duration}
-            </div>
-          );
-        })}
-        {linesData.map(line => {
-          if (!mapRef.current) return null;
-          const screenPoint = mapRef.current.project(line.endPoint);
-          return (
-            <div
-              key={`line-${line.id}`}
-              className="custom-route-popup"
+              className="button-icon"
               style={{
-                left: `${screenPoint.x}px`,
-                top: `${screenPoint.y}px`,
-                backgroundColor: '#ff6b35',
-                color: '#ffffff'
+                ...buttonIconStyle,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: '16px', fontWeight: 'bold',
+                color: isMeasuringLine ? '#007cbf' : '#6c757d'
               }}
             >
-              <strong>Distancia:</strong> {line.distance} km<br/>
-              <strong>Tipo:</strong> {line.duration}
+              ⟷
             </div>
-          );
-        })}
+          </button>
+
+          <button
+            className={`map-control-button ${is3D ? 'active' : ''}`}
+            onClick={toggle3D}
+            title={is3D ? 'Desactivar vista 3D' : 'Activar vista 3D'}
+            aria-label="Vista 3D"
+            style={controlButtonStyle}
+          >
+            <img src={get3DIcon(is3D)} alt="Vista 3D" className="button-icon" style={buttonIconStyle}/>
+          </button>
+
+          <button
+            className="map-control-button compass-btn"
+            onClick={resetNorth}
+            title="Restaurar norte"
+            aria-label="Brújula: restablecer norte"
+            style={{ ...controlButtonStyle, padding: 0 }}
+          >
+            <svg viewBox="0 0 100 100" className="compass-svg" style={{ display: 'block', width: '100%', height: '100%' }}>
+              <circle cx="50" cy="50" r="46" fill="#ffffff" stroke="#e5e7eb" strokeWidth="4" />
+              <circle cx="50" cy="50" r="42" fill="#f9fafb" stroke="#d1d5db" strokeWidth="1" />
+              <text x="50" y="18" textAnchor="middle" fontSize="12" fontFamily="Inter, system-ui" fill="#6b7280">N</text>
+              <g style={{ transformOrigin: '50px 50px', transform: `rotate(${-displayBearing}deg)` }}>
+                <polygon points="50,12 44,50 56,50" fill="#ef4444" />
+                <polygon points="50,88 44,50 56,50" fill="#374151" />
+                <circle cx="50" cy="50" r="4" fill="#111827" />
+              </g>
+            </svg>
+          </button>
+
+          <button
+            className={`map-control-button ${splitScreen ? 'active' : ''}`}
+            onClick={toggleSplitScreen}
+            title={splitScreen ? 'Vista simple' : 'Dividir pantalla'}
+            aria-label="Dividir pantalla"
+            style={controlButtonStyle}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" 
+                 stroke={splitScreen ? '#9b2247' : '#6c757d'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"/>
+              <line x1="12" y1="3" x2="12" y2="21"/>
+            </svg>
+          </button>
+        </div>
+
+        <div ref={minimapContainerRef} className="minimap-container" />
       </div>
-
-      <div style={controlStackStyle}>
-        <button
-          className={`map-control-button ${isSatellite ? 'active' : ''}`}
-          onClick={toggleSatellite}
-          title={isSatellite ? 'Volver a mapa normal' : 'Ver mapa satelital'}
-          aria-label="Cambiar vista"
-          style={controlButtonStyle}
-        >
-          <img
-            src={isSatellite ? `${process.env.PUBLIC_URL}/satelitec.png` : `${process.env.PUBLIC_URL}/satelitebw.png`}
-            alt="Cambiar vista"
-            className="button-icon"
-            style={buttonIconStyle}
-          />
-        </button>
-
-        <button
-          className={`map-control-button ${isMeasuring ? 'active' : ''}`}
-          onClick={toggleMeasurement}
-          title={isMeasuring ? 'Terminar medición de ruta' : 'Medir ruta'}
-          aria-label="Medir ruta"
-          style={controlButtonStyle}
-        >
-          <img
-            src={isMeasuring ? `${process.env.PUBLIC_URL}/rutac.png` : `${process.env.PUBLIC_URL}/rutabw.png`}
-            alt="Medir ruta"
-            className="button-icon"
-            style={buttonIconStyle}
-          />
-        </button>
-
-        <button
-          className={`map-control-button ${isMeasuringLine ? 'active' : ''}`}
-          onClick={toggleLineMeasurement}
-          title={isMeasuringLine ? 'Terminar medición línea recta' : 'Medir línea recta'}
-          aria-label="Medir línea recta"
-          style={controlButtonStyle}
-        >
+      
+      {splitScreen && (
+        <>
           <div
-            className="button-icon"
+            ref={dividerRef}
+            onMouseDown={handleMouseDownResize}
             style={{
-              ...buttonIconStyle,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '16px', fontWeight: 'bold',
-              color: isMeasuringLine ? '#007cbf' : '#6c757d'
+              width: '8px',
+              cursor: 'col-resize',
+              background: isResizing ? '#9b2247' : 'transparent',
+              position: 'relative',
+              zIndex: 30,
+              transition: isResizing ? 'none' : 'background 0.2s ease',
+              flexShrink: 0
             }}
           >
-            ⟷
+            <div style={{
+              position: 'absolute',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              width: '28px',
+              height: '50px',
+              background: isResizing ? '#9b2247' : '#9ca3af',
+              borderRadius: '6px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 3px 10px rgba(0,0,0,0.2)',
+              transition: isResizing ? 'none' : 'all 0.2s ease'
+            }}>
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="white">
+                <circle cx="3" cy="7" r="1.5"/>
+                <circle cx="7" cy="7" r="1.5"/>
+                <circle cx="11" cy="7" r="1.5"/>
+              </svg>
+            </div>
           </div>
-        </button>
-
-        <button
-          className={`map-control-button ${is3D ? 'active' : ''}`}
-          onClick={toggle3D}
-          title={is3D ? 'Desactivar vista 3D' : 'Activar vista 3D'}
-          aria-label="Vista 3D"
-          style={controlButtonStyle}
-        >
-          <img src={get3DIcon(is3D)} alt="Vista 3D" className="button-icon" style={buttonIconStyle}/>
-        </button>
-
-        {/* Brújula */}
-        <button
-          className="map-control-button compass-btn"
-          onClick={resetNorth}
-          title="Restaurar norte"
-          aria-label="Brújula: restablecer norte"
-          style={{ ...controlButtonStyle, padding: 0 }}
-        >
-          <svg viewBox="0 0 100 100" className="compass-svg" style={{ display: 'block', width: '100%', height: '100%' }}>
-            <circle cx="50" cy="50" r="46" fill="#ffffff" stroke="#e5e7eb" strokeWidth="4" />
-            <circle cx="50" cy="50" r="42" fill="#f9fafb" stroke="#d1d5db" strokeWidth="1" />
-            <text x="50" y="18" textAnchor="middle" fontSize="12" fontFamily="Inter, system-ui" fill="#6b7280">N</text>
-            <g style={{ transformOrigin: '50px 50px', transform: `rotate(${-displayBearing}deg)` }}>
-              <polygon points="50,12 44,50 56,50" fill="#ef4444" />
-              <polygon points="50,88 44,50 56,50" fill="#374151" />
-              <circle cx="50" cy="50" r="4" fill="#111827" />
-            </g>
-          </svg>
-        </button>
-      </div>
-
-      <div ref={minimapContainerRef} className="minimap-container" />
+          
+          <div style={{ 
+            width: `${100 - splitPosition}%`, 
+            height: '100%', 
+            position: 'relative',
+            animation: 'fadeSlideIn 0.5s cubic-bezier(0.4, 0, 0.2, 1)',
+            overflow: 'hidden'
+          }}>
+            <style>{`
+              @keyframes fadeSlideIn {
+                from {
+                  opacity: 0;
+                  transform: translateX(50px);
+                }
+                to {
+                  opacity: 1;
+                  transform: translateX(0);
+                }
+              }
+            `}</style>
+            <iframe
+              src={window.location.href}
+              style={{ width: '100%', height: '100%', border: 'none' }}
+              title="Mapa secundario"
+            />         
+          </div>
+        </>
+      )}
     </div>
   );
 };

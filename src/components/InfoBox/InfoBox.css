@@ -3,7 +3,7 @@
    =========================== */
 
 .info-box {
-  position: fixed;             /* <— antes era absolute */
+  position: fixed;             /* <- antes era absolute */
   top: 10px;
   left: 10px;
   width: 320px;
@@ -16,7 +16,7 @@
   flex-direction: column;
   overflow: hidden;
   /* que nunca quede detrás del mapa */
-  z-index: 1000;               /* <— subimos el overlay */
+  z-index: 1000;               /* <- subimos el overlay */
 
   /* Estado visible */
   transform: translateX(0) translateY(0);
@@ -70,7 +70,7 @@
   background: #ffffff;
   color: #9b2247;
   width: 30px;
-  height: 25px;
+  height: 22px;
   border-radius: 12px;
   cursor: pointer;
   display: grid;
@@ -123,6 +123,12 @@
   align-items: center;
   gap: 10px;
   padding: 6px 4px;
+  transition: opacity 0.3s ease;
+}
+
+.legend-row.disabled {
+  opacity: 0.4;
+  pointer-events: none;
 }
 
 .legend-label {
@@ -141,10 +147,10 @@
    Botón flotante (panel oculto)
    =========================== */
 .floating-reveal-btn {
-  position: fixed;             /* <— fijo e independiente del mapa */
+  position: fixed;             /* <- fijo e independiente del mapa */
   top: 25px;
   left: 25px;
-  z-index: 1001;               /* <— arriba del panel oculto */
+  z-index: 1001;               /* <- arriba del panel oculto */
   border: none;
   width: 30px;
   height: 30px;
@@ -180,6 +186,15 @@
   position: relative;
   aspect-ratio: 292 / 142;
   height: 1.3em;
+}
+
+.toggle-container.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.toggle-container.disabled .toggle-input {
+  cursor: not-allowed;
 }
 
 .toggle-input {
