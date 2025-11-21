@@ -25,7 +25,6 @@ type InfoBoxProps = {
   initialOpen?: boolean;
 };
 
-/** Toggle "gooey" (Uiverse) convertido a componente controlado */
 const GooToggle: React.FC<{
   checked: boolean;
   onChange: () => void;
@@ -81,7 +80,6 @@ const InfoBox: React.FC<InfoBoxProps> = ({
 
   return (
     <>
-      {/* Botón flotante cuando el panel está oculto */}
       {!open && (
         <button
           className="floating-reveal-btn blink"
@@ -89,7 +87,6 @@ const InfoBox: React.FC<InfoBoxProps> = ({
           aria-label="Mostrar panel"
           title="Mostrar panel"
         >
-          {/* Chevron hacia la izquierda (entra desde la izquierda) */}
           <span className="chev right" />
         </button>
       )}

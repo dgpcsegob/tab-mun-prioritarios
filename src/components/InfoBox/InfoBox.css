@@ -1,9 +1,7 @@
-/* ===========================
-   Sidebar – slide out RIGHT, slide in LEFT
-   =========================== */
+
 
 .info-box {
-  position: fixed;             /* <- antes era absolute */
+  position: fixed;            
   top: 10px;
   left: 10px;
   width: 320px;
@@ -15,10 +13,10 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  /* que nunca quede detrás del mapa */
-  z-index: 1000;               /* <- subimos el overlay */
+ 
+  z-index: 1000;              
 
-  /* Estado visible */
+ 
   transform: translateX(0) translateY(0);
   opacity: 1;
   transition:
@@ -29,14 +27,12 @@
 
 .info-box.closed {
   pointer-events: none;
-  /* Oculta DESLIZANDO a la DERECHA + leve subida + fade */
+ 
   transform: translateX(-130%) translateY(0px);
   opacity: 0;
 }
 
-/* ===========================
-   Header
-   =========================== */
+
 .info-header {
   display: flex;
   font-family: 'Montserrat', sans-serif;
@@ -64,7 +60,7 @@
   color: #64748b;
 }
 
-/* Botón de cerrar (chevron left) */
+
 .side-toggle {
   border: none;
   background: #ffffff;
@@ -84,7 +80,7 @@
   background: #ffffff;
 }
 
-/* Chevron */
+
 .chev {
   display: inline-block;
   width: 8px;
@@ -92,12 +88,10 @@
   border-top: 2px solid currentColor;
   border-right: 2px solid currentColor;
 }
-.chev.right { transform: rotate(45deg); }    /* → */
-.chev.left  { transform: rotate(225deg); }   /* ← */
+.chev.right { transform: rotate(45deg); }   
+.chev.left  { transform: rotate(225deg); }  
 
-/* ===========================
-   Contenido
-   =========================== */
+
 .info-content {
   padding: 10px 12px 12px;
   overflow: auto;
@@ -143,14 +137,12 @@
 .shape.circle { border-radius: 50%; }
 .shape.square { border-radius: 3px; }
 
-/* ===========================
-   Botón flotante (panel oculto)
-   =========================== */
+
 .floating-reveal-btn {
-  position: fixed;             /* <- fijo e independiente del mapa */
+  position: fixed;            
   top: 25px;
   left: 25px;
-  z-index: 1001;               /* <- arriba del panel oculto */
+  z-index: 1001;              
   border: none;
   width: 30px;
   height: 30px;
@@ -169,17 +161,15 @@
   background: #611232;
 }
 
-/* Parpadeo suave */
+
 @keyframes blink {
   0%, 100% { opacity: 1; box-shadow: 0 0 0 rgba(14,165,233,0); }
   50% { opacity: .85; box-shadow: 0 0 0 8px rgba(14,165,233,.12); }
 }
 .blink { animation: blink 1.8s ease-in-out infinite; }
 
-/* ===========================
-   Toggle Gooey (Uiverse)
-   =========================== */
-/* From Uiverse.io by njesenberger */
+
+
 .toggle-container {
   --active-color: #9b2247;
   --inactive-color: #d3d3d6;

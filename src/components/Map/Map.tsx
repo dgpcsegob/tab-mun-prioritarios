@@ -294,8 +294,6 @@ const ensureLayerHover = (
       ? idGetter(feat)
       : (feat.id ?? props._ID ?? props.id ?? `${props._NOM_REGION ?? ''}-${props.NOMGEO ?? ''}`);
 
-    // Si el id cambia O las props cambian, actualizamos el HTML.
-    // Para simplicidad y seguridad actualizamos siempre: (puedes optimizar comparando props)
     popup.setHTML(htmlBuilder(props));
     lastHoverIdRef.current = id;
 
@@ -572,10 +570,7 @@ const addVectorLayers = (map: maplibregl.Map) => {
 
 };
 
-
-
 const setupColoniasClickZoom = useCallback((map: maplibregl.Map) => {
-  // Agregar cursor pointer al pasar sobre colonias
   map.on('mouseenter', 'colspriori', () => {
     map.getCanvas().style.cursor = 'pointer';
   });
@@ -584,14 +579,11 @@ const setupColoniasClickZoom = useCallback((map: maplibregl.Map) => {
     map.getCanvas().style.cursor = '';
   });
 
-  // Click en colonia para hacer zoom
   map.on('click', 'colspriori', (e) => {
     if (!e.features || e.features.length === 0) return;
 
-    // Obtener el centro del click
     const coordinates = e.lngLat;
 
-    // Hacer zoom hacia el nivel de AGEBs (zoom 12)
     map.flyTo({
       center: coordinates,
       zoom: 12,
@@ -604,7 +596,6 @@ const setupColoniasClickZoom = useCallback((map: maplibregl.Map) => {
 
 
 const setupMunicipalityClickZoom = useCallback((map: maplibregl.Map) => {
-  // Agregar cursor pointer al pasar sobre municipios
   map.on('mouseenter', 'munspriori', () => {
     map.getCanvas().style.cursor = 'pointer';
   });
@@ -613,20 +604,17 @@ const setupMunicipalityClickZoom = useCallback((map: maplibregl.Map) => {
     map.getCanvas().style.cursor = '';
   });
 
-  // Click en municipio para hacer zoom
   map.on('click', 'munspriori', (e) => {
     if (!e.features || e.features.length === 0) return;
 
-    // Obtener el centro del click
     const coordinates = e.lngLat;
 
-    // Hacer zoom hacia el nivel de colonias (zoom 10)
     map.flyTo({
       center: coordinates,
       zoom: 10,
       duration: 1500,
       essential: true,
-      easing: (t) => t * (2 - t) // ease out
+      easing: (t) => t * (2 - t)
     });
   });
 }, []);
@@ -640,7 +628,6 @@ const updateLayerVisibility = useCallback((map: maplibregl.Map) => {
       }
     } catch {}
 
-    // 🔗 Sincronizar borde con colspriori
     if (id === 'colspriori') {
       if (map.getLayer('colspriori-border')) {
         map.setLayoutProperty('colspriori-border', 'visibility', vis);
@@ -821,7 +808,6 @@ const updateLayerVisibility = useCallback((map: maplibregl.Map) => {
   };
 
   const toggleSplitScreen = () => {
-    // Si estamos en un iframe, enviar mensaje a la ventana padre para desactivar
     if (window.self !== window.top) {
       window.parent.postMessage({ type: 'TOGGLE_SPLIT_SCREEN' }, '*');
       return;
@@ -993,7 +979,6 @@ const updateLayerVisibility = useCallback((map: maplibregl.Map) => {
     };
   }, [isResizing]);
 
-  // Escuchar mensajes del iframe para desactivar split screen
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.data.type === 'TOGGLE_SPLIT_SCREEN') {
@@ -1110,7 +1095,6 @@ const updateLayerVisibility = useCallback((map: maplibregl.Map) => {
   }
 };
 map.on('zoom', handleZoom);
-// Emitir zoom inicial
 if (onZoomChange) {
   onZoomChange(map.getZoom());
 }

@@ -12,7 +12,6 @@ const App: React.FC = () => {
     PresidenciasMunicipales: false,
   });
 
-  // Estado para bloquear switches según el zoom
   const [layersDisabled, setLayersDisabled] = useState<Record<string, boolean>>({
     munspriori: false,
     colspriori: false,
@@ -20,12 +19,10 @@ const App: React.FC = () => {
     PresidenciasMunicipales: false,
   });
 
-  // Manejar cambios de zoom desde el mapa
   const handleZoomChange = useCallback((zoom: number) => {
     setCurrentZoom(zoom);
   }, []);
 
-  // Sincronizar visibilidad y bloqueos según el nivel de zoom
   useEffect(() => {
     const newDisabled = {
       munspriori: false,
@@ -34,7 +31,6 @@ const App: React.FC = () => {
       PresidenciasMunicipales: false,
     };
 
-    // Lógica de capas según zoom
     if (currentZoom < 9) {
       // Zoom bajo: solo municipios
       setLayersVisibility(prev => ({
@@ -44,40 +40,37 @@ const App: React.FC = () => {
         agebspriori: false,
       }));
       
-      newDisabled.munspriori = false; // Activo
-      newDisabled.colspriori = true;  // BLOQUEADO
-      newDisabled.agebspriori = true; // BLOQUEADO
+      newDisabled.munspriori = false; 
+      newDisabled.colspriori = true; 
+      newDisabled.agebspriori = true;
     } else if (currentZoom >= 9 && currentZoom < 11) {
-      // Zoom medio: colonias visible, agebs disponible
       setLayersVisibility(prev => ({
         ...prev,
         munspriori: false,
-        colspriori: true,    // SE ENCIENDE automáticamente
-        agebspriori: true,  // Apagado pero disponible
+        colspriori: true,    
+        agebspriori: true,  
       }));
       
-      newDisabled.munspriori = true;  // BLOQUEADO
-      newDisabled.colspriori = false; // DESBLOQUEADO
-      newDisabled.agebspriori = false; // DESBLOQUEADO
+      newDisabled.munspriori = true;  
+      newDisabled.colspriori = false; 
+      newDisabled.agebspriori = false; 
     } else {
-      // Zoom alto (>= 11): agebs visible, colonias disponible
       setLayersVisibility(prev => ({
         ...prev,
         munspriori: false,
-        colspriori: true,   // Apagado pero disponible
-        agebspriori: true,   // SE ENCIENDE automáticamente
+        colspriori: true,   
+        agebspriori: true,  
       }));
       
-      newDisabled.munspriori = true;  // BLOQUEADO
-      newDisabled.colspriori = false; // DESBLOQUEADO
-      newDisabled.agebspriori = false; // DESBLOQUEADO
+      newDisabled.munspriori = true;  
+      newDisabled.colspriori = false; 
+      newDisabled.agebspriori = false;
     }
 
     setLayersDisabled(newDisabled);
   }, [currentZoom]);
 
   const handleToggle = (id: string) => {
-    // Solo permitir toggle si la capa no está bloqueada
     if (!layersDisabled[id]) {
       setLayersVisibility(prev => ({
         ...prev,
