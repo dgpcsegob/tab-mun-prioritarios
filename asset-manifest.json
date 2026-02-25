@@ -1,15 +1,15 @@
 {
   "files": {
     "main.css": "/tab-mun-prioritarios/static/css/main.8a6aecbb.css",
-    "main.js": "/tab-mun-prioritarios/static/js/main.6c6db05f.js",
+    "main.js": "/tab-mun-prioritarios/static/js/main.d7bd531f.js",
     "static/js/453.4165bc5e.chunk.js": "/tab-mun-prioritarios/static/js/453.4165bc5e.chunk.js",
     "index.html": "/tab-mun-prioritarios/index.html",
     "main.8a6aecbb.css.map": "/tab-mun-prioritarios/static/css/main.8a6aecbb.css.map",
-    "main.6c6db05f.js.map": "/tab-mun-prioritarios/static/js/main.6c6db05f.js.map",
+    "main.d7bd531f.js.map": "/tab-mun-prioritarios/static/js/main.d7bd531f.js.map",
     "453.4165bc5e.chunk.js.map": "/tab-mun-prioritarios/static/js/453.4165bc5e.chunk.js.map"
   },
   "entrypoints": [
     "static/css/main.8a6aecbb.css",
-    "static/js/main.6c6db05f.js"
+    "static/js/main.d7bd531f.js"
   ]
 }
